@@ -1,0 +1,2202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<model version="NetLogo 7.0.4" snapToGrid="false">
+  <code><![CDATA[;;------------------------------------------------------------------------------
+;; M/M/1 -> cola común -> dos servidores heterogéneos S2 y S3 en paralelo
+;; El primer servidor libre toma al siguiente paciente; solo hay azar si ambos
+;; servidores están libres exactamente al mismo tiempo.
+;;------------------------------------------------------------------------------
+extensions [csv]
+breed [customers customer]           ;; define la raza de agentes "customers"
+breed [servers server]               ;; define la raza de agentes "servers"
+
+customers-own [
+  completed-count
+  time-entered-system
+  time-entered-queue
+  time-entered-service
+
+  ;;Se utilizan en el csv
+  ;;Registro
+  patient-id
+  arrival-q1 ;;Llegada a Q1 del paciente
+  wait-q1 ;;Tiempo de espera en la cola
+  exit-q1;;Salida de la cola
+
+  arrival-s1 ;;Llegada a servidor 1
+  service-time-s1 ;;Tiempo de servicio
+  exit-s1 ;;Salida de servidor 1
+
+  ;;Consultorio 1
+  arrival-q2;;Llegada a Q2 del paciente
+  wait-q2;;Tiempo de espera en la cola
+  exit-q2;;Salida de la cola
+
+  arrival-s2;;Llegada a servidor 2
+  service-time-s2;;Tiempo de servicio
+  exit-s2;;Salida de servidor 2
+
+  ;;Consultorio 2
+  arrival-q3;;Llegada a Q3 del paciente
+  wait-q3;;Tiempo de espera en la cola
+  exit-q3;;Salida de la cola
+
+  arrival-s3;;Llegada a servidor 3
+  service-time-s3;;Tiempo de servicio
+  exit-s3;;Salida de servidor 3
+  
+  sim-day ;; CSV con varios días
+  lambda-day; CSV con varios días
+  
+  exit-system
+]
+
+servers-own [
+  stage                    ;; 1, 2 o 3: identifica a qué etapa pertenece el servidor
+  customer-being-served    ;; referencia al customer en servicio o nobody si está libre
+  next-completion-time     ;; tick programado en que terminará el servicio actual
+  acc-busy-time            ;; tiempo ocupado acumulado desde stats-start-time
+  completed-count          ;; cuántos clientes terminó de atender este servidor
+]
+
+globals [
+  day-change-task
+  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+  patient-records          ;;archivo
+  ;; Colas
+  queue1                    ;; lista de customers esperando para S1
+  queue2                    ;; lista de customers esperando para S2
+  queue3                    ;; lista de customers esperando para S3
+  
+  ;; Gráfica Poisson
+  arrivals-per-bin ;;Tamaño del intervalo
+  arrival-bin-size;;Lista de números de llegadas por intervalo
+
+
+  ;; Llegadas
+  arrival-count             ;; contador de llegadas totales creadas
+  next-arrival-time         ;; tick del siguiente arribo programado
+  
+  ;; control de varios días con lambda variable
+  ticks-per-day
+  daily-lambdas
+  current-day-index
+  next-day-change-time
+  served-per-day
+
+  ;; Estadísticas (empíricas)
+  stats-start-time          ;; tick desde el que se acumulan estadísticas
+  total-customer-queue-time ;; integral en el tiempo del tamaño de TODAS las colas
+  total-customer-service-time ;; integral en el tiempo del número de servidores ocupados
+  total-time-in-queue       ;; acumulado de esperas (todas las etapas)
+  total-time-in-queue-q1    ;; acumulado de espera en Q1
+  total-time-in-queue-q2    ;; acumulado de espera en Q2
+  total-time-in-queue-q3    ;; acumulado de espera en Q3
+  throughput-q1             ;; cuántos clientes entraron a servicio en S1 (salieron de Q1)
+  throughput-q2             ;; idem para Q2->S2
+  throughput-q3             ;; idem para Q3->S3
+  total-time-in-system      ;; suma de (salida - llegada) por cada cliente que salió
+  total-queue-throughput    ;; total de veces que alguien pasó de cola a servicio (todas)
+  total-system-throughput   ;; total de clientes que salieron del sistema
+
+  ;; Layout
+  server-ycor              ;; línea base vertical para S1 y S2
+  server3-ycor             ;; y de S3 (arriba de S2)
+  server-vertical-gap      ;; separación vertical entre S2 y S3 (si se usa)
+  queue-server-offset      ;; desplazamiento en y de la cola respecto al servidor
+  customer-xinterval       ;; separación horizontal entre clientes de una fila
+  customer-yinterval       ;; separación vertical entre filas de la cola
+  customers-per-row        ;; columnas por fila (valor general; también hay por-cola)
+  queue1-anchor-x          ;; x del anclaje frontal de Q1 (frente a S1)
+  queue2-anchor-x          ;; x del anclaje frontal de Q2 (frente a S2)
+  queue3-anchor-x          ;; x del anclaje frontal de Q3 (frente a S3)
+  queue1-base-y            ;; y base de Q1
+  queue2-base-y            ;; y base de Q2
+  queue3-base-y            ;; y base de Q3
+
+  ;; Proporción teórica de capacidad de S2.
+  ;; Se conserva para los indicadores teóricos; NO controla la ruta empírica.
+  routing-prob-to-S2
+
+  ;; Sliders guardados
+  ;; Entradas guardadas
+  save-lambda-dia-1
+  save-lambda-dia-2
+  save-lambda-dia-3
+  save-lambda-dia-4
+  save-lambda-dia-5
+  save-lambda-dia-6
+  save-lambda-dia-7
+
+  save-mean-service-time
+  save-mean-service-time-2
+  save-mean-service-time-3
+
+  ;; Teóricos por etapa (valores M/M/1 teóricos)
+  expected-utilization-1
+  expected-utilization-2
+  expected-utilization-3
+  expected-queue-length-1
+  expected-queue-length-2
+  expected-queue-length-3
+  expected-queue-time-1
+  expected-queue-time-2
+  expected-queue-time-3
+
+  ;; Totales teóricos
+  expected-queue-length
+  expected-queue-time
+  expected-time-in-system
+
+  ;; Tareas (eventos) – funciones empaquetadas para la agenda de eventos
+  end-run-task
+  arrive-task
+  complete-service-task
+  reset-stats-task
+ 
+
+  customers-per-row-1       ;; columnas por fila en Q1 (seguro respecto a bordes)
+  customers-per-row-2       ;; columnas por fila en Q2
+  customers-per-row-3       ;; columnas por fila en Q3
+
+  total-system-dead-time    ;; tiempo acumulado con sistema vacío (colas=0 y servidores libres)
+  dead-spans                ;; lista de pares [inicio fin] de tramos “vacíos”
+  last-dead?                ;; flag: estado anterior (vacío/no vacío)
+  last-state-change-time    ;; tick del último cambio de estado
+  dead-time-history         ;;Historial de tiempos muertos
+]
+
+;;---------------------------------------------------------------------------
+
+to startup
+  setup                              ;; al abrir el modelo, ejecuta setup
+end
+
+to setup
+  clear-all                          ;; limpia mundo, agentes y gráficos
+  setup-globals                      ;; inicializa variables globales y layout
+  setup-servers                      ;; crea y posiciona los 3 servidores
+  setup-tasks                        ;; define las “tareas” para la agenda
+  compute-theoretical-measures       ;; calcula métricas teóricas iniciales
+  reset-ticks                        ;; pone ticks en 0
+  reset-stats                        ;; resetea acumuladores empíricos
+  set-current-plot "Clientes atendidos por día"
+  clear-plot
+  set-current-plot "Ocio acumulado del sistema"
+  clear-plot
+  schedule-arrival                   ;; programa la primera llegada
+  set total-system-dead-time 0       ;; reinicia tiempo muerto del sistema
+  set dead-spans []                  ;; limpia lista de tramos vacíos
+  set last-dead? false               ;; estado inicial: no vacío
+  set last-state-change-time ticks   ;; referencia temporal para spans
+  set arrivals-per-bin []
+end
+
+to setup-globals
+  ;; --- Estado base ---
+  set patient-records []              ;;registros de cliente vacíos
+  set queue1 []  set queue2 []  set queue3 []  ;; colas vacías
+  set arrival-count 0                           ;; sin llegadas todavía
+  set next-arrival-time 0                       ;; placeholder
+
+  set-default-shape servers "server"            ;; forma de los servers
+  set-default-shape customers "person"          ;; forma de los customers
+  
+  ;;Gráfica Poisson
+  set arrival-bin-size 1  ;;Cada bloque sera de 1 tick
+  set arrivals-per-bin []
+  
+  ;; ---------- LAYOUT SEGURO (márgenes y columnas) ----------
+  let x-margin 3                                 ;; margen izquierdo
+  let y-margin-bottom 2                          ;; margen inferior
+  let y-margin-top 3                             ;; margen superior
+
+  ;; altura base de S1/S2 (un poco arriba del borde inferior)
+  set server-ycor (min-pycor + y-margin-bottom)  ;; y base de S1 y S2
+
+  ;; separación deseada y tope superior con 1 patch de margen
+  let desired-gap 5                               ;; distancia buscada S2↔S3
+  let top-safe (max-pycor - 1)                    ;; tope seguro arriba
+
+  ;; gap efectivo que sí cabe en el mundo
+  let effective-gap min (list desired-gap (top-safe - server-ycor))  ;; clamp
+  set server3-ycor (server-ycor + effective-gap)  ;; y de S3 respetando tope
+
+  ;; columnas: S1 a ~20% del ancho; S2/S3 a ~70%, lejos del borde derecho
+  let col1-x (min-pxcor + x-margin + round (world-width * 0.20))  ;; x S1
+  let col2-x (min-pxcor + round (world-width * 0.70))             ;; x S2/S3
+
+  ;; si quieres filas más verticales (menos columnas por fila) para que no se junten:
+  set customer-xinterval 0.6           ;; paso horizontal entre clientes
+  set customer-yinterval 1.1           ;; paso vertical entre filas
+  set customers-per-row (1 + (world-width - 1) / customer-xinterval) ;; referencia
+
+  let queue-left-gap 2.0                ;; distancia cola-servidor en x
+  set queue1-anchor-x (col1-x - queue-left-gap)   ;; Q1 a la izquierda de S1
+  set queue2-anchor-x (col2-x - queue-left-gap)   ;; Q2 a la izquierda de S2
+                                                  ;; Despegamos un poquito Q3 para que no “se vea” la misma fila:
+  set queue3-anchor-x (col2-x - (queue-left-gap + 0.8))  ;; Q3 un poco más a la izq
+  recompute-per-row                      ;; calcula columnas por fila por cola
+
+  set queue1-base-y (server-ycor  + queue-server-offset)   ;; frente a S1
+  set queue2-base-y (server-ycor  + queue-server-offset)   ;; frente a S2
+  set queue3-base-y (server3-ycor + queue-server-offset)   ;; frente a S3 (arriba)
+
+  set queue1-base-y (server-ycor  + queue-server-offset)   ;; Q1 frente a S1 (dup. intencional en tu código)
+  set queue2-base-y (server-ycor  + queue-server-offset)
+  set queue3-base-y (server3-ycor + queue-server-offset)
+
+  ;; Reparto teórico proporcional a las tasas de servicio.
+  ;; La simulación real ya no usa esta variable para asignar pacientes.
+  ifelse (mean-service-time-2 > 0 and mean-service-time-3 > 0) [
+    let mu2 (1 / mean-service-time-2)
+    let mu3 (1 / mean-service-time-3)
+    set routing-prob-to-S2 (mu2 / (mu2 + mu3))
+  ] [
+    set routing-prob-to-S2 0.5
+  ]
+
+    ;; entradas guardadas
+  set save-lambda-dia-1 lambda-dia-1
+  set save-lambda-dia-2 lambda-dia-2
+  set save-lambda-dia-3 lambda-dia-3
+  set save-lambda-dia-4 lambda-dia-4
+  set save-lambda-dia-5 lambda-dia-5
+  set save-lambda-dia-6 lambda-dia-6
+  set save-lambda-dia-7 lambda-dia-7
+  
+  
+  set save-mean-service-time mean-service-time
+  set save-mean-service-time-2 mean-service-time-2
+  set save-mean-service-time-3 mean-service-time-3
+  
+     
+  ;; -------------------------------
+  ;; configuración de experimento multi-día
+  ;; 1 día simulado = 24 ticks
+  ;; 7 días simulados = 168 ticks
+  ;; -------------------------------
+  set ticks-per-day 24 ;;Modificarlo cuando se defina en el diseño experimental en conjunto del dr 
+
+    ;; un lambda distinto por día, tomado desde Interface
+  set daily-lambdas (list
+    lambda-dia-1
+    lambda-dia-2
+    lambda-dia-3
+    lambda-dia-4
+    lambda-dia-5
+    lambda-dia-6
+    lambda-dia-7
+  )
+  
+  set served-per-day n-values (length daily-lambdas) [0]
+
+  ;; día actual arranca en el primero (índice 0)
+  set current-day-index 0
+
+  ;; duración total automática de la corrida
+  set max-run-time (length daily-lambdas * ticks-per-day)
+
+  ;; primer cambio de día
+  ifelse (length daily-lambdas > 1)
+  [ set next-day-change-time ticks-per-day ]
+  [ set next-day-change-time (max-run-time + 1) ]
+  
+  set dead-time-history []
+end
+
+to recompute-per-row
+  ;; margen seguro para no tocar el borde izquierdo
+  let left-safe (min-pxcor + 1.0)     ;; 1 patch de colchón
+
+  ;; ancho disponible a la IZQUIERDA de cada anchor (clamp >= 0)
+  let avail1 max (list 0 (queue1-anchor-x - left-safe))  ;; espacio util Q1
+  let avail2 max (list 0 (queue2-anchor-x - left-safe))  ;; espacio util Q2
+  let avail3 max (list 0 (queue3-anchor-x - left-safe))  ;; espacio util Q3
+
+  if customer-xinterval <= 0 [ set customer-xinterval 0.5 ] ;; seguridad
+
+  ;; columnas por fila (mínimo 1) → así la “serpiente” quiebra ANTES del borde
+  set customers-per-row-1 max (list 1 floor (avail1 / customer-xinterval))
+  set customers-per-row-2 max (list 1 floor (avail2 / customer-xinterval))
+  set customers-per-row-3 max (list 1 floor (avail3 / customer-xinterval))
+end
+
+to setup-servers
+  ;; recalcula las mismas columnas usadas arriba (para posiciones)
+  let x-margin 3
+  let col1-x (min-pxcor + x-margin + round (world-width * 0.20))
+  let col2-x (min-pxcor + round (world-width * 0.70))
+
+  ;; S1 (izquierda, abajo)
+  create-servers 1 [
+    set acc-busy-time 0
+    set stage 1
+    set color green
+    setxy col1-x server-ycor
+    set size 2.5
+    set label "S1"
+    set customer-being-served nobody
+    set next-completion-time 0
+    set completed-count 0
+  ]
+
+  ;; S2 (derecha, abajo)
+  create-servers 1 [
+    set acc-busy-time 0
+    set stage 2
+    set color green
+    setxy col2-x server-ycor
+    set size 2.5
+    set label "S2"
+    set customer-being-served nobody
+    set next-completion-time 0
+    set completed-count 0
+  ]
+
+  ;; S3 (misma columna que S2, más arriba)
+  create-servers 1 [
+    set acc-busy-time 0
+    set stage 3
+    set color green
+    setxy col2-x server3-ycor
+    set size 2.5
+    set label "S3"
+    set customer-being-served nobody
+    set next-completion-time 0
+    set completed-count 0
+  ]
+end
+
+
+to setup-tasks
+  set end-run-task           [[?ignore]  -> end-run]                 ;; tarea para finalizar simulación
+  set arrive-task            [[?ignore]  -> arrive]                  ;; tarea para llegada
+  set complete-service-task  [[?server]  -> complete-service ?server] ;; tarea para completar servicio
+  set reset-stats-task       [[?ignore]  -> reset-stats]             ;; tarea para reset estadístico
+  set day-change-task        [[?ignore] -> advance-day]
+end
+
+to-report current-day-lambda
+  report item current-day-index daily-lambdas
+end
+
+to advance-day
+  if current-day-index < (length daily-lambdas - 1) [
+    set current-day-index (current-day-index + 1)
+
+    ifelse current-day-index < (length daily-lambdas - 1)
+    [ set next-day-change-time ((current-day-index + 1) * ticks-per-day) ]
+    [ set next-day-change-time (max-run-time + 1) ]
+
+    ;; reprograma la próxima llegada con el lambda del nuevo día
+    schedule-arrival
+    compute-theoretical-measures
+  ]
+end
+;;---------------------------------------------------------------------------
+
+to go
+  ifelse (ticks < max-run-time) [                   ;; ejecutar mientras no llegue al tiempo máximo
+    let event-queue (list (list max-run-time end-run-task nobody))  ;; cola con evento final
+
+    ;; próxima llegada
+    set event-queue (fput (list next-arrival-time arrive-task nobody) event-queue)
+    
+    ;; próximo cambio de día
+    if (next-day-change-time > ticks and next-day-change-time <= max-run-time) [
+      set event-queue (fput (list next-day-change-time day-change-task nobody) event-queue)
+    ]
+
+    ;; próximo completion (mínimo entre servidores ocupados)
+    let next-server-to-complete next-server-complete
+    if (is-turtle? next-server-to-complete) [
+      set event-queue (fput
+        (list
+          ([next-completion-time] of next-server-to-complete)
+          complete-service-task
+          next-server-to-complete)
+      event-queue)
+    ]
+
+    ;; reset stats (si programado)
+    if (stats-reset-time > ticks) [
+      set event-queue (fput (list stats-reset-time reset-stats-task nobody) event-queue)
+    ]
+          
+    set event-queue (sort-by [[a b] -> first a < first b] event-queue)  ;; ordena por tiempo
+    let next-event (first event-queue)                                  ;; toma el más próximo
+
+    update-usage-stats (first next-event)     ;; acumula métricas hasta ese tiempo
+    set next-event (but-first next-event)     ;; [reporter, arg] = [tarea, parámetro]
+    (run (first next-event) (last next-event)) ;; ejecuta la tarea con su argumento
+  ]
+  [ stop ]                                      ;; si ya pasó el max-run-time, detener
+  
+end
+
+to end-run
+  if last-dead? [
+    set dead-spans lput
+      (list last-state-change-time ticks)
+      dead-spans
+  ]
+
+  ;; Guardar también a todos los pacientes
+  ;; que siguen dentro del sistema al finalizar la corrida
+  foreach sort customers [c ->
+    save-patient-record c
+  ]
+
+  export-patient-database
+end
+
+
+;;---------------------------------------------------------------------------
+
+to arrive
+  let color-index (arrival-count mod 70)
+  let main-color (floor (color-index / 5))
+  let shade-offset (color-index mod 5)
+
+  create-customers 1 [
+    set color (3 + shade-offset + main-color * 10)
+
+    set patient-id (arrival-count + 1)
+
+    set sim-day (current-day-index + 1)
+    set lambda-day current-day-lambda
+
+    set time-entered-system ticks
+
+    set time-entered-queue ticks
+    set time-entered-service 0
+
+    set arrival-q1 ticks
+    set wait-q1 ""
+    set exit-q1 ""
+
+    set arrival-s1 ""
+    set service-time-s1 ""
+    set exit-s1 ""
+
+    set arrival-q2 ""
+    set wait-q2 ""
+    set exit-q2 ""
+
+    set arrival-s2 ""
+    set service-time-s2 ""
+    set exit-s2 ""
+
+    set arrival-q3 ""
+    set wait-q3 ""
+    set exit-q3 ""
+
+    set arrival-s3 ""
+    set service-time-s3 ""
+    set exit-s3 ""
+
+    set exit-system ""
+
+    move-forward-q1 length queue1
+    set queue1 lput self queue1
+  ]
+
+  set arrival-count (arrival-count + 1)
+    let bin floor (ticks / arrival-bin-size)
+
+  while [length arrivals-per-bin <= bin] [
+    set arrivals-per-bin lput 0 arrivals-per-bin
+  ]
+
+  let old-value item bin arrivals-per-bin
+  set arrivals-per-bin replace-item bin arrivals-per-bin (old-value + 1)
+  
+  schedule-arrival
+  begin-service
+  update-arrivals-plot
+end
+
+to schedule-arrival
+  let lam current-day-lambda
+
+  ifelse lam > 0
+  [
+    set next-arrival-time (ticks + random-exponential (1 / lam))
+  ]
+  [
+    ;; si un día tiene lambda 0, no hay llegadas ese día
+    set next-arrival-time (max-run-time + 1)
+  ]
+end
+
+;;---------------------------------------------------------------------------
+
+to begin-service
+  ;; --- Etapa 1 (Q1 -> S1) ---
+  let s1 one-of (servers with [stage = 1 and not is-agent? customer-being-served]) ;; S1 libre
+  if (s1 != nobody and not empty? queue1) [
+    let c1 first queue1
+    set queue1 but-first queue1
+
+    ;; marcar inicio de servicio y acumular espera de Q1
+    ask c1 [
+  set exit-q1 ticks
+  set wait-q1 (ticks - arrival-q1)
+
+  set arrival-s1 ticks
+  set time-entered-service ticks
+
+  set total-time-in-queue (total-time-in-queue
+    + (time-entered-service - time-entered-queue))
+  set total-time-in-queue-q1 (total-time-in-queue-q1
+    + (time-entered-service - time-entered-queue))
+  set throughput-q1 (throughput-q1 + 1)
+  set total-queue-throughput (total-queue-throughput + 1)
+]
+
+    ;; levantar servicio en S1
+    ask s1 [
+      set customer-being-served c1
+      set next-completion-time (ticks + random-exponential mean-service-time) ;; S ~ Exp(μ1)
+      set color red
+    ]
+
+    ;; centrar al cliente en el servidor
+    ask c1 [
+      setxy ([xcor] of s1) ([ycor] of s1)
+      set heading 0
+      show-turtle
+    ]
+
+    ;; refrescar posiciones de la cola Q1
+    (foreach queue1 (range (length queue1))
+      [[cust pos] -> ask cust [ move-forward-q1 pos ]])
+  ]
+
+  ;; --- Etapa paralela (cola común -> primer servidor libre S2/S3) ---
+  ;; queue2 se reutiliza como cola común para no romper el resto del modelo.
+  ;; queue3 se conserva declarada, pero permanece vacía.
+  while [
+    not empty? queue2 and
+    any? servers with [
+      (stage = 2 or stage = 3) and
+      not is-agent? customer-being-served
+    ]
+  ] [
+    let available-servers servers with [
+      (stage = 2 or stage = 3) and
+      not is-agent? customer-being-served
+    ]
+
+    ;; Si solo uno está libre, one-of devuelve necesariamente ese servidor.
+    ;; Si ambos están libres, funciona como desempate aleatorio.
+    let selected-server one-of available-servers
+    let selected-stage [stage] of selected-server
+    let next-customer first queue2
+    set queue2 but-first queue2
+
+    ask next-customer [
+      set time-entered-service ticks
+      let patient-wait (time-entered-service - time-entered-queue)
+
+      set total-time-in-queue (total-time-in-queue + patient-wait)
+      set total-queue-throughput (total-queue-throughput + 1)
+
+      if selected-stage = 2 [
+        set arrival-q2 time-entered-queue
+        set exit-q2 ticks
+        set wait-q2 patient-wait
+        set arrival-s2 ticks
+        set total-time-in-queue-q2 (total-time-in-queue-q2 + patient-wait)
+        set throughput-q2 (throughput-q2 + 1)
+      ]
+
+      if selected-stage = 3 [
+        set arrival-q3 time-entered-queue
+        set exit-q3 ticks
+        set wait-q3 patient-wait
+        set arrival-s3 ticks
+        set total-time-in-queue-q3 (total-time-in-queue-q3 + patient-wait)
+        set throughput-q3 (throughput-q3 + 1)
+      ]
+
+      setxy ([xcor] of selected-server) ([ycor] of selected-server)
+      set heading 0
+      show-turtle
+    ]
+
+    ask selected-server [
+      set customer-being-served next-customer
+      ifelse stage = 2 [
+        set next-completion-time
+          (ticks + random-exponential mean-service-time-2)
+      ] [
+        set next-completion-time
+          (ticks + random-exponential mean-service-time-3)
+      ]
+      set color red
+    ]
+
+    ;; Reacomoda la cola común después de retirar al primer paciente.
+    (foreach queue2 (range (length queue2))
+      [[cust pos] -> ask cust [ move-forward-q2 pos ]])
+  ]
+end
+
+to complete-service [srv]
+  let srv-stage [stage] of srv
+  let c [customer-being-served] of srv
+
+  if (srv-stage = 1) [
+    ask c [
+      set exit-s1 ticks
+      set service-time-s1 (exit-s1 - arrival-s1)
+
+      set time-entered-queue ticks
+
+      ;; Todos los pacientes pasan a una sola cola FIFO.
+      ;; begin-service los asigna al primer servidor libre entre S2 y S3.
+      move-forward-q2 length queue2
+      set queue2 lput self queue2
+    ]
+   
+    let old-served item current-day-index served-per-day
+    set served-per-day replace-item current-day-index served-per-day (old-served + 1)
+
+    update-served-per-day-plot
+
+    ask srv [
+      set completed-count completed-count + 1
+      set customer-being-served nobody
+      set next-completion-time 0
+      set color green
+    ]
+
+    begin-service
+    stop
+  ]
+
+  ;; salida final por S2 o S3
+  ask c [
+    if srv-stage = 2 [
+      set exit-s2 ticks
+      set service-time-s2 (exit-s2 - arrival-s2)
+    ]
+    if srv-stage = 3 [
+      set exit-s3 ticks
+      set service-time-s3 (exit-s3 - arrival-s3)
+    ]
+    set exit-system ticks
+  ]
+
+  save-patient-record c
+
+  ask srv [
+    set completed-count completed-count + 1
+    set total-time-in-system (total-time-in-system
+      + ticks - [time-entered-system] of c)
+    set total-system-throughput (total-system-throughput + 1)
+    set customer-being-served nobody
+    set next-completion-time 0
+    set color green
+  ]
+
+  ask c [ die ]
+  begin-service
+end
+
+;;--------------------------------------------------------------------------------------
+
+to-report next-server-complete
+  report (min-one-of (servers with [is-agent? customer-being-served]) [next-completion-time]) ;; retorna el server ocupado con menor tiempo de finalización
+end
+
+
+;;---------------------------------------------------------------------------
+
+to reset-stats
+  set total-customer-queue-time 0
+  set total-customer-service-time 0
+  set total-time-in-queue 0
+  set total-time-in-queue-q1 0
+  set total-time-in-queue-q2 0
+  set total-time-in-queue-q3 0
+  set throughput-q1 0
+  set throughput-q2 0
+  set throughput-q3 0
+  set total-time-in-system 0
+  set total-queue-throughput 0
+  set total-system-throughput 0
+  set stats-start-time ticks     ;; fija desde cuándo empiezas a promediar/medir
+  set served-per-day n-values (length daily-lambdas) [0]
+
+  ;; tiempos muertos
+  set total-system-dead-time 0
+  set dead-spans []
+  set last-dead? false
+  set last-state-change-time ticks
+  set dead-time-history []
+end
+
+
+
+to update-usage-stats [event-time]
+  ;; --- Delta de tiempo hasta el siguiente evento ---
+  let delta-time (event-time - ticks)
+
+  ;; --- Estado instantáneo del sistema ---
+  let busy-servers (servers with [is-agent? customer-being-served])
+  let in-process  (count busy-servers)
+
+  ;; ADAPTA estas líneas a tus nombres de colas
+  let q1 (length queue1)
+  let q2 (length queue2)
+  let q3 (length queue3)
+  let in-queue (q1 + q2 + q3)
+
+  ;; --- ACUMULADORES EMPÍRICOS (NO BORRAR) ---
+  ;; Promedio de tamaño de cola (todas las colas)
+  set total-customer-queue-time   (total-customer-queue-time   + delta-time * in-queue)
+  ;; Si quieres promedio por cola individual, descomenta estos:
+  ;; set total-time-in-queue-q1 (total-time-in-queue-q1 + delta-time * q1)
+  ;; set total-time-in-queue-q2 (total-time-in-queue-q2 + delta-time * q2)
+  ;; set total-time-in-queue-q3 (total-time-in-queue-q3 + delta-time * q3)
+
+  ;; Utilización (tiempo ocupado total de servidores)
+  set total-customer-service-time (total-customer-service-time + delta-time * in-process)
+
+  ;; --- TIEMPOS MUERTOS DEL SISTEMA (TU LÓGICA) ---
+  let system-dead? (in-queue = 0 and in-process = 0)     ;; vacío si no hay nadie en cola ni en servicio
+  if system-dead? [
+    set total-system-dead-time total-system-dead-time + delta-time  ;; acumula tramo muerto
+  ]
+  if (system-dead? != last-dead?) [                           ;; detecta cambio de estado
+    if last-dead? [
+      set dead-spans lput (list last-state-change-time event-time) dead-spans  ;; cierra tramo
+    ]
+    set last-dead? system-dead?
+    set last-state-change-time event-time
+  ]
+
+  
+    set dead-time-history
+    lput (list event-time total-system-dead-time) dead-time-history
+  
+    ;; --- Avanza reloj y refresca plots ---
+    tick-advance delta-time   ;; mueve el reloj hasta el evento
+    update-dead-time-plot
+    update-plots              ;; refresca gráficos
+end
+
+;;to draw-dead-timeline
+  ;;set-current-plot "Tiempos muertos (timeline)"  ;; selecciona el plot por nombre exacto
+  ;;clear-plot
+  ;;set-plot-x-range 0 max-run-time                 ;; eje X: 0 a duración de la corrida
+  ;;set-plot-y-range 0 1                            ;; eje Y fijo en [0,1]
+  ;;create-temporary-plot-pen "Vacío"               ;; crea pluma para segmentos
+  ;;set-plot-pen-mode 0                             ;; modo línea
+  ;; dibujar cada par [inicio fin] como segmento en y=1
+  ;;foreach dead-spans
+  ;;[ seg ->
+  ;;  let a first seg
+   ;; let b last  seg
+   ;; plot-pen-down
+   ;; plotxy a 1
+    ;;plotxy b 1
+   ;; plot-pen-up
+  ;;]
+;;end
+
+;;---------------------------------------------------------------------------
+to save-patient-record [c]
+      
+  set patient-records lput
+    (list
+
+      [patient-id] of c
+      [sim-day] of c
+      [lambda-day] of c
+      [time-entered-system] of c
+
+      [arrival-q1] of c
+      [wait-q1] of c
+      [exit-q1] of c
+
+      [arrival-s1] of c
+      [service-time-s1] of c
+      [exit-s1] of c
+
+      [arrival-q2] of c
+      [wait-q2] of c
+      [exit-q2] of c
+
+      [arrival-s2] of c
+      [service-time-s2] of c
+      [exit-s2] of c
+
+      [arrival-q3] of c
+      [wait-q3] of c
+      [exit-q3] of c
+
+      [arrival-s3] of c
+      [service-time-s3] of c
+      [exit-s3] of c
+
+      [exit-system] of c
+    )
+    patient-records
+end
+
+to move-forward-q1 [pos]  move-forward-to pos queue1-anchor-x queue1-base-y customers-per-row-1 end  ;; posiciona un customer en Q1
+to move-forward-q2 [pos]  move-forward-to pos queue2-anchor-x queue2-base-y customers-per-row-2 end  ;; posiciona un customer en Q2
+to move-forward-q3 [pos]  move-forward-to pos queue3-anchor-x queue3-base-y customers-per-row-3 end  ;; posiciona un customer en Q3
+
+to move-forward-to [pos anchor-x base-y per-row]
+  let col (pos mod per-row)                 ;; columna dentro de la fila (0..per-row-1)
+  let row floor (pos / per-row)             ;; número de fila
+
+  ;; posición “deseada” (crece hacia la IZQUIERDA)
+  let raw-x (anchor-x - customer-xinterval * col)  ;; x calculada hacia la izquierda
+  let raw-y (base-y   + customer-yinterval  * row) ;; y hacia arriba por filas
+
+  ;; límites seguros (con epsilon) para NO cruzar los bordes
+  let eps 0.001
+  let minx (min-pxcor + eps)
+  let maxx (max-pxcor - eps)
+  let miny (min-pycor + eps)
+  let maxy (max-pycor - eps)
+
+  ;; clamp → aunque el mundo sea toroidal, no llegamos a x < minx (no hay wrap)
+  let new-xcor max list minx (min list maxx raw-x)
+  let new-ycor max list miny (min list maxy raw-y)
+
+  ;; si la fila se extendería por arriba del viewport, escondemos (solo visual)
+  ifelse (new-ycor > max-pycor) [
+    hide-turtle
+  ] [
+    if (hidden?) [ show-turtle ]
+    setxy new-xcor new-ycor
+  ]
+end
+
+
+;;---------------------------------------------------------------------------
+
+to-report sliders-changed?
+  let changed? false
+  if ((save-lambda-dia-1 != lambda-dia-1)
+   or (save-lambda-dia-2 != lambda-dia-2)
+   or (save-lambda-dia-3 != lambda-dia-3)
+   or (save-lambda-dia-4 != lambda-dia-4)
+   or (save-lambda-dia-5 != lambda-dia-5)
+   or (save-lambda-dia-6 != lambda-dia-6)
+   or (save-lambda-dia-7 != lambda-dia-7)
+   or (save-mean-service-time != mean-service-time)
+   or (save-mean-service-time-2 != mean-service-time-2)
+   or (save-mean-service-time-3 != mean-service-time-3)) [
+
+    set changed? true
+
+    set save-lambda-dia-1 lambda-dia-1
+    set save-lambda-dia-2 lambda-dia-2
+    set save-lambda-dia-3 lambda-dia-3
+    set save-lambda-dia-4 lambda-dia-4
+    set save-lambda-dia-5 lambda-dia-5
+    set save-lambda-dia-6 lambda-dia-6
+    set save-lambda-dia-7 lambda-dia-7
+
+    set save-mean-service-time mean-service-time
+    set save-mean-service-time-2 mean-service-time-2
+    set save-mean-service-time-3 mean-service-time-3
+
+    set daily-lambdas (list
+      lambda-dia-1
+      lambda-dia-2
+      lambda-dia-3
+      lambda-dia-4
+      lambda-dia-5
+      lambda-dia-6
+      lambda-dia-7
+    )
+
+    compute-theoretical-measures
+  ]
+  report changed?
+end
+
+to compute-theoretical-measures
+  ;; Parámetros (desde UI)
+  let lambda current-day-lambda
+  let s1 mean-service-time
+  let s2 mean-service-time-2
+  let s3 mean-service-time-3
+  let mu1 (ifelse-value (s1 > 0) [1 / s1] [0])  ;; tasas de servicio
+  let mu2 (ifelse-value (s2 > 0) [1 / s2] [0])
+  let mu3 (ifelse-value (s3 > 0) [1 / s3] [0])
+
+  ;; Aproximación para conservar los indicadores por servidor:
+  ;; la carga se reparte proporcionalmente a la capacidad de servicio.
+  ;; Esto NO decide a qué servidor va cada paciente durante la simulación.
+  let p (ifelse-value
+    (mu2 + mu3 > 0)
+    [mu2 / (mu2 + mu3)]
+    [0.5])
+  set routing-prob-to-S2 p
+
+  let lam1 lambda                 ;; tasa de llegada a etapa 1
+  let lam2 (lambda * p)           ;; tasa hacia S2
+  let lam3 (lambda * (1 - p))     ;; tasa hacia S3
+
+  let rho1 (lam1 * s1)            ;; utilización esperada M/M/1: ρ = λ/μ = λ*s
+  let rho2 (lam2 * s2)
+  let rho3 (lam3 * s3)
+
+  ifelse (rho1 < 1 and rho2 < 1 and rho3 < 1 and mu1 > lam1 and mu2 > lam2 and mu3 > lam3) [
+    ;; sistema estable en las 3 etapas → calcular métricas teóricas
+    set expected-utilization-1 rho1
+    set expected-utilization-2 rho2
+    set expected-utilization-3 rho3
+
+    let Wq1 (rho1 / (mu1 - lam1))  ;; espera promedio en cola (M/M/1)
+    let Wq2 (rho2 / (mu2 - lam2))
+    let Wq3 (rho3 / (mu3 - lam3))
+
+    let Lq1 (lam1 * Wq1)           ;; tamaño promedio de cola: Lq = λ * Wq
+    let Lq2 (lam2 * Wq2)
+    let Lq3 (lam3 * Wq3)
+
+    set expected-queue-time-1 Wq1
+    set expected-queue-time-2 Wq2
+    set expected-queue-time-3 Wq3
+
+    set expected-queue-length-1 Lq1
+    set expected-queue-length-2 Lq2
+    set expected-queue-length-3 Lq3
+
+    set expected-queue-time     (Wq1 + (p * Wq2) + ((1 - p) * Wq3))
+    set expected-queue-length   (Lq1 + Lq2 + Lq3)
+    set expected-time-in-system ((Wq1 + s1) + (p * (Wq2 + s2)) + ((1 - p) * (Wq3 + s3)))
+  ] [
+    ;; al menos una etapa inestable → reporta saturación
+    set expected-utilization-1 1
+    set expected-utilization-2 1
+    set expected-utilization-3 1
+    set expected-queue-time-1   "N/A"
+    set expected-queue-time-2   "N/A"
+    set expected-queue-time-3   "N/A"
+    set expected-queue-length-1 "N/A"
+    set expected-queue-length-2 "N/A"
+    set expected-queue-length-3 "N/A"
+    set expected-queue-time      "N/A"
+    set expected-queue-length    "N/A"
+    set expected-time-in-system  "N/A"
+  ]
+end
+;;_______________________________________________________________________________________________
+to export-patient-database
+  file-close-all
+  
+  if file-exists? "patient_database.csv" [
+    file-delete "patient_database.csv"
+  ]
+
+  print ("Datos guardados en CSV.")
+  
+  file-open "patient_database.csv"
+
+  file-print (csv:to-row (list
+    "IdPaciente"
+    "DiaSimulado"
+    "LambdaDia"
+    "EntradaSistema"
+
+    "LlegadaQ1" "EsperaQ1" "SalidaQ1"
+    "LlegadaS1" "ServicioS1" "SalidaS1"
+
+    "LlegadaQ2" "EsperaQ2" "SalidaQ2"
+    "LlegadaS2" "ServicioS2" "SalidaS2"
+
+    "LlegadaQ3" "EsperaQ3" "SalidaQ3"
+    "LlegadaS3" "ServicioS3" "SalidaS3"
+
+    "SalidaSistema"
+  ))
+
+  foreach patient-records [row ->
+    file-print (csv:to-row row)
+  ]
+
+  file-close
+end
+
+to update-arrivals-plot
+  set-current-plot "Llegadas por intervalo"
+  clear-plot
+
+  if not empty? arrivals-per-bin [
+    let i 0
+    foreach arrivals-per-bin [v ->
+      plotxy i v
+      set i (i + 1)
+    ]
+  ]
+end
+
+to update-dead-time-plot
+  set-current-plot "Ocio acumulado del sistema"
+  clear-plot
+
+  if not empty? dead-time-history [
+    foreach dead-time-history [pt ->
+      plotxy (first pt) (last pt)
+    ]
+  ]
+end
+
+to update-served-per-day-plot
+  set-current-plot "Clientes atendidos por día"
+  clear-plot
+
+  if not empty? served-per-day [
+    let d 1
+    foreach served-per-day [v ->
+      plotxy d v
+      set d (d + 1)
+    ]
+  ]
+end]]></code>
+  <widgets>
+    <view x="349" wrappingAllowedX="true" y="160" frameRate="60.0" minPycor="-3" height="177" showTickCounter="false" patchSize="19.6" fontSize="9" wrappingAllowedY="true" width="715" tickCounterLabel="ticks" maxPycor="3" updateMode="1" maxPxcor="14" minPxcor="-14"></view>
+    <button x="522" actionKey="G" y="16" height="40" disableUntilTicks="false" forever="true" kind="Observer" width="95" display="Go">go</button>
+    <button x="666" actionKey="N" y="18" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="95" display="Next">go</button>
+    <button x="805" actionKey="R" y="15" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="100" display="Reset Stats">reset-stats</button>
+    <input x="358" multiline="false" y="82" height="60" variable="lambda-dia-1" type="number" width="100">0.5</input>
+    <input x="466" multiline="false" y="82" height="60" variable="lambda-dia-2" type="number" width="100">2.75</input>
+    <input x="579" multiline="false" y="82" height="60" variable="lambda-dia-3" type="number" width="100">2.51</input>
+    <input x="804" multiline="false" y="82" height="60" variable="lambda-dia-5" type="number" width="100">2.02</input>
+    <input x="693" multiline="false" y="82" height="60" variable="lambda-dia-4" type="number" width="100">2.75</input>
+    <input x="913" multiline="false" y="82" height="60" variable="lambda-dia-6" type="number" width="100">3.0</input>
+    <input x="1028" multiline="false" y="82" height="60" variable="lambda-dia-7" type="number" width="100">3.05</input>
+    <button x="386" actionKey="S" y="18" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="95" display="Setup">setup</button>
+    <slider x="17" step=".5" y="211" max="10080" width="195" display="max-run-time" height="50" min="1" direction="Horizontal" default="168.0" variable="max-run-time" units="ticks"></slider>
+    <slider x="16" step="1" y="273" max="max-run-time / 5" width="195" display="stats-reset-time" height="50" min="0" direction="Horizontal" default="0.0" variable="stats-reset-time" units="ticks"></slider>
+    <input x="222" multiline="false" y="153" height="60" variable="mean-service-time-3" type="number" width="100">0.75</input>
+    <input x="224" multiline="false" y="89" height="60" variable="mean-service-time-2" type="number" width="100">0.58</input>
+    <input x="222" multiline="false" y="24" height="60" variable="mean-service-time" type="number" width="100">0.25</input>
+    <slider x="18" step=".05" y="148" max="10" width="195" display="mean-service-time-3" height="50" min="0.05" direction="Horizontal" default="0.75" variable="mean-service-time-3" units="ticks"></slider>
+    <slider x="20" step=".05" y="84" max="10" width="192" display="mean-service-time-2" height="50" min=".05" direction="Horizontal" default="0.58" variable="mean-service-time-2" units="ticks"></slider>
+    <slider x="20" step="0.05" y="22" max="10" width="195" display="mean-service-time" height="50" min="0.05" direction="Horizontal" default="0.25" variable="mean-service-time" units="ticks"></slider>
+    <monitor x="1309" precision="2" y="82" height="60" fontSize="11" width="132" display="Tiempo Promedio Q1">ifelse-value (throughput-q1 = 0) [ 0 ] [ total-time-in-queue-q1 / throughput-q1 ]</monitor>
+    <plot x="1168" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Clientes" y="172" xMin="0.0" height="175" legend="false" xMax="10.0" yMin="0.0" width="276" xAxis="Tiempo" display="Tamaño de la cola S1">
+      <setup></setup>
+      <update><![CDATA[;; Escala X hasta max-run-time
+if max-run-time != plot-x-max [
+  set-plot-x-range 0 max-run-time
+]
+
+;; Ajuste dinámico del eje Y
+let q length queue1
+if (q + 1) > plot-y-max [
+  set-plot-y-range 0 (q + 1)
+]
+]]></update>
+      <pen interval="1.0" mode="1" display="Q1" color="-4699768" legend="true">
+        <setup></setup>
+        <update>set-plot-pen-mode 0      ;; 0 = línea
+plotxy ticks length queue1
+</update>
+      </pen>
+    </plot>
+    <monitor x="1165" precision="0" y="80" height="60" fontSize="11" width="124" display="Tamaño de cola Q1">length queue1</monitor>
+    <plot x="1168" autoPlotX="true" yMax="30.0" autoPlotY="true" yAxis="Clientes" y="450" xMin="0.0" height="191" legend="true" xMax="24.0" yMin="0.0" width="915" xAxis="Tiempo" display="Clientes atendidos">
+      <setup><![CDATA[;; Selecciona y limpia
+set-current-plot "Clientes atendidos"
+clear-plot
+
+;; Crea los 3 pens y ponlos en modo línea
+foreach ["Total" "S2" "S3"] [
+  p ->
+  create-temporary-plot-pen p
+  set-current-plot-pen p
+  set-plot-pen-mode 0     ;; 0 = línea
+]
+
+;; Ejes
+set-plot-x-range 0 max-run-time
+set-plot-y-range 0 1
+]]></setup>
+      <update>set-current-plot "Clientes atendidos"
+
+let tot total-system-throughput
+let c2 ([completed-count] of one-of servers with [stage = 2])
+let c3 ([completed-count] of one-of servers with [stage = 3])
+
+;; Si quieres forzar el rango tú mismo, desactiva 'Escala automática'
+;; y usa la Opción B/C. Si la dejas activada, NO ajustes y solo plotea:
+set-current-plot-pen "Total"  plotxy ticks tot
+set-current-plot-pen "S2"     plotxy ticks c2
+set-current-plot-pen "S3"     plotxy ticks c3
+</update>
+      <pen interval="1.0" mode="0" display="Total" color="-2674135" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="S2" color="-11221820" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="S3" color="-1184463" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="S1" color="-7500403" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+    </plot>
+    <monitor x="1460" precision="2" y="374" height="60" fontSize="11" width="132" display="S3 Clientes atendidos">[completed-count] of one-of servers with [stage = 3]</monitor>
+    <monitor x="1170" precision="2" y="372" height="60" fontSize="11" width="132" display="S1 Clientes atendidos">[completed-count] of one-of servers with [stage = 1]</monitor>
+    <monitor x="1317" precision="2" y="374" height="60" fontSize="11" width="132" display="S2 Clientes atendidos">[completed-count] of one-of servers with [stage = 2]</monitor>
+    <plot x="1168" autoPlotX="true" yMax="10.0" autoPlotY="true" y="665" xMin="0.0" height="175" legend="false" xMax="10.0" yMin="0.0" width="919" display="Ocio acumulado del sistema">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Ocio" color="-10873583" legend="true">
+        <setup></setup>
+        <update>plot count turtles</update>
+      </pen>
+    </plot>
+    <note x="1162" y="15" backgroundDark="0" fontSize="24" width="340" markdown="false" height="52" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">Servicio y desempeño</note>
+    <plot x="1164" autoPlotX="true" yMax="100.0" autoPlotY="true" yAxis="Porcentaje" y="928" xMin="0.0" height="175" legend="true" xMax="10.0" yMin="0.0" width="639" xAxis="Ticks" display="Utilizacion de servidores">
+      <setup>clear-plot
+;; 4 trazos en modo línea
+create-temporary-plot-pen "Total"  set-plot-pen-color black
+create-temporary-plot-pen "S1"     set-plot-pen-color green
+create-temporary-plot-pen "S2"     set-plot-pen-color blue
+create-temporary-plot-pen "S3"     set-plot-pen-color orange
+set-plot-pen-mode 0
+
+;; ejes
+set-plot-x-range 0 max-run-time
+set-plot-y-range 0 100
+</setup>
+      <update><![CDATA[;; denominador en ticks (evitar /0)
+let denom (ticks - stats-start-time)
+if (denom <= 0) [ stop ]
+
+;; --- Utilización TOTAL (misma fórmula del monitor general) ---
+let util-total 100 * total-customer-service-time / denom / (max list 1 (count servers))
+
+;; --- Utilización por servidor (como tus monitores S1/S2/S3) ---
+let u1 ifelse-value (not any? servers with [stage = 1])
+         [ 0 ]
+         [ 100 * ([acc-busy-time] of one-of servers with [stage = 1]) / denom ]
+
+let u2 ifelse-value (not any? servers with [stage = 2])
+         [ 0 ]
+         [ 100 * ([acc-busy-time] of one-of servers with [stage = 2]) / denom ]
+
+let u3 ifelse-value (not any? servers with [stage = 3])
+         [ 0 ]
+         [ 100 * ([acc-busy-time] of one-of servers with [stage = 3]) / denom ]
+
+;; --- Trazar ---
+set-current-plot-pen "Total"  plotxy ticks util-total
+set-current-plot-pen "S1"     plotxy ticks u1
+set-current-plot-pen "S2"     plotxy ticks u2
+set-current-plot-pen "S3"     plotxy ticks u3
+]]></update>
+    </plot>
+    <monitor x="1164" precision="3" y="859" height="60" fontSize="11" width="180" display="Utilización de los servidores %">100 * total-customer-service-time / (ticks - stats-start-time) / count servers</monitor>
+    <monitor x="964" precision="2" y="407" height="60" fontSize="11" width="140" display="Prom. Tamaño de cola">total-customer-queue-time / (ticks - stats-start-time)</monitor>
+    <monitor x="794" precision="2" y="405" height="60" fontSize="11" width="135" display="Prom. Tiempo en cola">total-time-in-queue / total-queue-throughput</monitor>
+    <monitor x="607" precision="3" y="407" height="60" fontSize="11" width="162" display="Tiempo total de corrida">ticks</monitor>
+    <monitor x="427" precision="5" y="407" height="60" fontSize="11" width="155" display="Semaforo del sistema"><![CDATA[(ifelse-value
+  ((max (list
+      ((max daily-lambdas) * mean-service-time)
+      ((max daily-lambdas) * routing-prob-to-S2 * mean-service-time-2)
+      ((max daily-lambdas) * (1 - routing-prob-to-S2) * mean-service-time-3)
+   )) < (1 - 0.02))
+  [ "🟢 Estable" ]
+  [ ifelse-value
+      ((max (list
+          ((max daily-lambdas) * mean-service-time)
+          ((max daily-lambdas) * routing-prob-to-S2 * mean-service-time-2)
+          ((max daily-lambdas) * (1 - routing-prob-to-S2) * mean-service-time-3)
+       )) <= (1 + 0.02))
+      [ "🟡 Al límite" ]
+      [ "🔴 Colapsa" ]
+  ]
+)]]></monitor>
+    <monitor x="205" precision="17" y="407" height="60" fontSize="11" width="194" display="Total de clientes atendidos">total-system-throughput</monitor>
+    <monitor x="17" precision="17" y="407" height="60" fontSize="11" width="162" display="Clientes ingresados">arrival-count</monitor>
+    <note x="12" y="347" backgroundDark="0" fontSize="24" width="342" markdown="false" height="48" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">Estado general del sistema</note>
+    <plot x="2176" autoPlotX="true" yMax="10.0" autoPlotY="true" y="181" xMin="0.0" height="175" legend="false" xMax="10.0" yMin="0.0" width="230" display="Clientes atendidos por día">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="default" color="-16777216" legend="true">
+        <setup></setup>
+        <update>plot count turtles</update>
+      </pen>
+    </plot>
+    <monitor x="1468" precision="17" y="79" height="60" fontSize="11" width="145" display="Tamaño de cola Q2-Q3">length queue2</monitor>
+    <monitor x="1621" precision="2" y="78" height="60" fontSize="11" width="167" display="Tiempo Prom de espera Q2">ifelse-value (throughput-q2 = 0) [ 0 ] [ total-time-in-queue-q2 / throughput-q2 ]</monitor>
+    <monitor x="1825" precision="2" y="80" height="60" fontSize="11" width="169" display="Tiempo Prom de espera Q3">ifelse-value (throughput-q3 = 0) [ 0 ] [ total-time-in-queue-q3 / throughput-q3 ]</monitor>
+    <plot x="1475" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Clientes" y="174" xMin="0.0" height="175" legend="false" xMax="10.0" yMin="0.0" width="519" xAxis="Tiempo" display="Tamaño de la cola compartida">
+      <setup></setup>
+      <update><![CDATA[if max-run-time != plot-x-max [
+  set-plot-x-range 0 max-run-time
+]
+let q length queue2
+if (q + 1) > plot-y-max [
+  set-plot-y-range 0 (q + 1)
+]]]></update>
+      <pen interval="1.0" mode="1" display="Q2" color="-13840069" legend="true">
+        <setup></setup>
+        <update>set-plot-pen-mode 0
+plotxy ticks length queue2</update>
+      </pen>
+    </plot>
+    <note x="216" y="225" backgroundDark="0" fontSize="12" width="215" markdown="false" height="33" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">1 tick = 1 hora</note>
+    <plot x="118" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="Tamaño" y="576" xMin="0.0" height="191" legend="true" xMax="1.0" yMin="0.0" width="915" xAxis="Tiempo" display="Tamaño de la cola">
+      <setup></setup>
+      <update><![CDATA[;; Ajusta ejes dinámicamente
+if max-run-time != plot-x-max [
+  set-plot-x-range 0 max-run-time
+]
+
+let q1 length queue1
+let q2 length queue2
+let q3 length queue3
+let ymax max (list q1 q2 q3)
+
+if (ymax + 1) > plot-y-max [
+  set-plot-y-range 0 (ymax + 1)
+]
+]]></update>
+      <pen interval="1.0" mode="1" display="q1" color="-4699768" legend="true">
+        <setup></setup>
+        <update>set-plot-pen-mode 0   ;; 0 = línea (por claridad)
+plotxy ticks length queue1</update>
+      </pen>
+      <pen interval="1.0" mode="1" display="q2" color="-13840069" legend="true">
+        <setup></setup>
+        <update>set-plot-pen-mode 0
+plotxy ticks length queue2</update>
+      </pen>
+      <pen interval="1.0" mode="1" display="q3" color="-817084" legend="true">
+        <setup></setup>
+        <update>set-plot-pen-mode 0
+plotxy ticks length queue3</update>
+      </pen>
+    </plot>
+    <plot x="118" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Llegadas" y="803" xMin="0.0" height="218" legend="true" xMax="10.0" yMin="0.0" width="913" xAxis="Pacientes por tick" display="Llegadas por intervalo">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="1" display="Llegadas" color="-13403783" legend="true">
+        <setup></setup>
+        <update>plot count turtles</update>
+      </pen>
+    </plot>
+    <plot x="113" autoPlotX="true" yMax="5.0" autoPlotY="true" yAxis="Ticks" y="1056" xMin="0.0" height="175" legend="true" xMax="10.0" yMin="0.0" width="925" xAxis="Tiempo" display="Tiempo promedio de estancia del paciente">
+      <setup>clear-plot
+create-temporary-plot-pen "Promedio"
+set-plot-pen-mode 0
+set-plot-x-range 0 max-run-time
+
+</setup>
+      <update><![CDATA[;; --- Ajuste para que el plot coincida con el monitor sin modificar el modelo ---
+
+;; 1) Base con los acumulados actuales
+let base-through total-system-throughput
+let base-time    total-time-in-system
+
+;; 2) “Pre-sumar” las salidas que ocurren exactamente ahora (antes de que el
+;;    modelo las aplique) — solo cuentan S2/S3 porque son salidas del sistema
+let exiting-now (servers with
+  [ (stage = 2 or stage = 3)
+    and is-agent? customer-being-served
+    and next-completion-time = ticks ])
+
+let extra-through count exiting-now
+let extra-time   sum [ ticks - [time-entered-queue] of customer-being-served ] of exiting-now
+
+;; 3) Promedio con esos extras (igual que el monitor “post-evento”)
+let denom (base-through + extra-through)
+let numer (base-time    + extra-time)
+let avg   ifelse-value (denom = 0) [ 0 ] [ numer / denom ]
+
+;; (Opcional) autoscale suave del eje Y
+if (avg * 1.1 > plot-y-max) [
+  set-plot-y-range 0 (avg * 1.1)
+]
+
+;; 4) Dibujar
+set-current-plot-pen "Promedio"   ;; usa aquí el nombre exacto de tu pen
+plotxy ticks avg
+]]></update>
+    </plot>
+    <monitor x="1615" precision="2" y="375" height="61" fontSize="11" width="185" display="Probabilidad de atención S2">ifelse-value
+  ((throughput-q2 + throughput-q3) = 0)
+  [0]
+  [100 * throughput-q2 / (throughput-q2 + throughput-q3)]</monitor>
+    <monitor x="1811" precision="2" y="373" height="61" fontSize="11" width="186" display="Probabilidad de atención S3">ifelse-value
+  ((throughput-q2 + throughput-q3) = 0)
+  [0]
+  [100 * throughput-q3 / (throughput-q2 + throughput-q3)]</monitor>
+    <monitor x="759" precision="2" y="479" height="61" fontSize="11" width="173" display="Clientes dentro de sistema">count customers</monitor>
+    <monitor x="292" precision="3" y="481" height="61" fontSize="11" width="143" display="Siguiente llegada">next-arrival-time</monitor>
+    <monitor x="498" precision="2" y="479" height="61" fontSize="11" width="179" display="Tiempo prom en el sistema">total-time-in-system / total-system-throughput</monitor>
+  </widgets>
+  <info><![CDATA[## WHAT IS IT?
+
+Este modelo simula una línea de espera en serie con ramificación: primero un servidor M/M/1 (S1) atiende a todos los clientes que llegan a la cola Q1; al terminar, cada cliente se envía aleatoriamente con probabilidad p a S2 (cola Q2) o con probabilidad (1–p) a S3 (cola Q3).
+Cada servidor tiene tiempos de servicio exponenciales y las llegadas siguen un proceso de Poisson (inter-arribos exponenciales). Es, en términos de teoría de colas, un M/M/1 → (M/M/1 ∥ M/M/1) con “fork” 50/50 por defecto.
+
+El modelo reporta métricas empíricas (promedios por integración en el tiempo, throughput, tiempo en sistema) y, cuando aplica, métricas teóricas M/M/1 por etapa. También calcula y visualiza “tiempos muertos del sistema” (periodos en que no hay clientes en cola ni en servicio), además de una línea de tiempo con esos tramos.
+
+## HOW IT WORKS
+
+Llegadas (Arrive): se programan con una distribución exponencial de parámetro mean-arrival-rate (λ). Cada nuevo cliente entra a Q1, guardando su tiempo de llegada/entrada a cola.
+
+Servicio en S1 (Begin-service & Complete-service): cuando S1 está libre y Q1 no está vacía, toma el primer cliente y genera un tiempo de servicio exponencial con media mean-service-time (1/μ1). Al terminar, el cliente se rutea: a Q2 con probabilidad routing-prob-to-S2 (p), o a Q3 con 1–p.
+
+Servicio en S2 y S3: análogamente, S2 usa media mean-service-time-2 (1/μ2) y S3 mean-service-time-3 (1/μ3). Al terminar en S2/S3, el cliente sale del sistema y se acumula su tiempo en sistema.
+
+Calendario de eventos: en cada paso de go se toma el próximo evento (mínimo entre: siguiente arribo, siguiente finalización de servicio y, si corresponde, reset-stats). Se avanza el reloj con tick-advance hasta ese instante.
+
+Acumuladores empíricos: entre eventos se integran:
+
+total-customer-queue-time = ∫ (Q1+Q2+Q3) dt
+
+total-customer-service-time = ∫ (#servidores ocupados) dt
+
+Esperas por cola (Q1/Q2/Q3) y tiempo en sistema de cada cliente que sale.
+
+Teoría M/M/1 (por etapa): si ρᵢ<1 para i∈{1,2,3}, se calculan expected-utilization-i, expected-queue-time-i (Wq), expected-queue-length-i (Lq) y agregados.
+
+Tiempos muertos del sistema: si en un intervalo no hay clientes en cola ni en servicio, se marca un tramo “vacío” y se suma a total-system-dead-time. Al final se dibuja la línea de tiempo de vacíos.oj en pasos más pequeños que los intervalos entre estos eventos.
+
+## HOW TO USE IT
+
+Ajusta sliders:
+
+mean-arrival-rate (λ).
+
+mean-service-time, mean-service-time-2, mean-service-time-3 (medias de servicio; su inversa es μ).
+
+max-run-time (duración de la simulación).
+
+stats-reset-time (opcional, reinicia acumuladores en ese tick).
+
+routing-prob-to-S2 (p), por defecto 0.5.
+
+Presiona Setup para inicializar.
+
+Usa Go para correr con agenda de eventos o Next para avanzar evento por evento.
+
+Observa:
+
+Colas Q1/Q2/Q3 frente a S1/S2/S3 (con separación visual).
+
+Monitores: utilización por servidor y total, tiempo promedio en sistema, promedios de espera por cola, clientes atendidos por servidor y total, semáforo de estabilidad.
+
+Gráficas: tamaños de colas, clientes atendidos, utilización de servidores, tiempo promedio de estancia y línea de tiempo de “tiempos muertos”.
+
+Al concluir max-run-time, se traza el timeline de vacíos. Puedes re-correr con otros parámetros.
+
+## THINGS TO NOTICE
+
+Cuando λ se aproxima a μ₁ (o a μ₂, μ₃ en su respectiva rama), la cola correspondiente crece y la utilización se acerca a 100%.
+
+En el panel de utilización se ve cómo el total y cada servidor varían; si un servidor se vuelve cuello de botella, su trazo tenderá a saturar.
+
+El “Semáforo del sistema” (estable / al límite / colapsa) se basa en ρᵢ=λᵢ/μᵢ por etapa: indica si, teóricamente, el sistema se mantiene estable.
+
+La gráfica de “Tiempo promedio de estancia” (promedio empírico) puede subir por “rachas” si el sistema entra en congestión, y estabilizarse si ρ<1.
+
+La línea de tiempo de “tiempos muertos” permite ver en qué rangos de la corrida hubo o no actividad; útil para identificar ventanas horarias con capacidad ociosa.
+
+## THINGS TO TRY
+
+Estabilidad: fija mean-service-time* y aumenta mean-arrival-rate hasta que el semáforo cambie de estable a al límite y luego a colapsa. Observa cómo cambian las colas y la utilización.
+
+Desbalance de ramas: cambia routing-prob-to-S2 (p) a 0.7/0.3 y ajusta mean-service-time-2 y -3 para ver cómo una rama satura antes que la otra.
+
+Capacidad sobrante: baja mean-arrival-rate o reduce tiempos de servicio; observa tramos vacíos en el timeline y el descenso de utilización.
+
+Reset estadístico: fija stats-reset-time para limpiar acumuladores en mitad de la corrida y comparar “antes/después”.
+
+Sensibilidad: prueba pequeños cambios en mean-service-time-2 manteniendo p=0.5 y λ fijo; mira cómo se redistribuyen colas y utilización entre S2 y S3.
+
+
+## EXTENDING THE MODEL
+
+Balking/Reneging: permitir que clientes abandonen si la cola supera cierto largo o tiempo de espera.
+
+Prioridades: introducir clases de clientes con prioridades y disciplinas de servicio (p. ej., preemptive).
+
+Batching o Setup times: tiempos de preparación por servidor o atención por lotes.
+
+Más etapas: añadir etapas intermedias (p. ej., S0 previo) o más ramas en paralelo.
+
+Políticas de ruteo: en vez de aleatorio, ruteo por cola más corta, utilización, o balance adaptativo.
+
+Distribuciones generales (G/G/1): reemplazar exponencial por otras (gamma, lognormal) y comparar contra teoría aproximada.
+
+Capacidad limitada: topes de cola por etapa para estudiar pérdidas.
+
+
+
+## NETLOGO FEATURES
+
+Agenda de eventos con listas y sort-by para seleccionar el próximo evento (arribo / completion / reset) y avanzar el tiempo con tick-advance.
+
+Integración de promedios con acumuladores tipo ∫x(t)dt (p. ej., total-customer-queue-time y total-customer-service-time), típica en simulación de eventos discretos.
+
+Uso de breeds (customers, servers) y propiedades propias para estados temporales (tiempos, contadores).
+
+Ploteo avanzado: plumas temporales, autoscaling, trazos separados por servidor y línea de tiempo de “vacíos” dibujada por segmentos [inicio, fin].
+
+Seguridad visual: cálculo de anclajes y “quiebre de serpiente” (columnas por fila) para evitar wrap y encimamientos en colas.
+
+## CREDITS AND REFERENCES
+
+Inspirado en el estilo y organización de los modelos de colas de Nick Bennett y en la formulación clásica de teoría de colas M/M/1.
+
+
+Referencias estándar:
+
+
+Gross, D., Shortle, J. F., Thompson, J. M., & Harris, C. M. Fundamentals of Queueing Theory.
+
+
+Wolff, R. W. Stochastic Modeling and the Theory of Queues.
+
+
+
+
+Implementación, visualización y extensiones (timeline de vacíos, estabilidad y ruteo configurable) adaptadas y comentadas para este proyecto.]]></info>
+  <turtleShapes>
+    <shape name="default" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="5"></point>
+        <point x="40" y="250"></point>
+        <point x="150" y="205"></point>
+        <point x="260" y="250"></point>
+      </polygon>
+    </shape>
+    <shape name="airplane" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="135" y="15"></point>
+        <point x="120" y="60"></point>
+        <point x="120" y="105"></point>
+        <point x="15" y="165"></point>
+        <point x="15" y="195"></point>
+        <point x="120" y="180"></point>
+        <point x="135" y="240"></point>
+        <point x="105" y="270"></point>
+        <point x="120" y="285"></point>
+        <point x="150" y="270"></point>
+        <point x="180" y="285"></point>
+        <point x="210" y="270"></point>
+        <point x="165" y="240"></point>
+        <point x="180" y="180"></point>
+        <point x="285" y="195"></point>
+        <point x="285" y="165"></point>
+        <point x="180" y="105"></point>
+        <point x="180" y="60"></point>
+        <point x="165" y="15"></point>
+      </polygon>
+    </shape>
+    <shape name="arrow" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="0" y="150"></point>
+        <point x="105" y="150"></point>
+        <point x="105" y="293"></point>
+        <point x="195" y="293"></point>
+        <point x="195" y="150"></point>
+        <point x="300" y="150"></point>
+      </polygon>
+    </shape>
+    <shape name="box" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="285"></point>
+        <point x="285" y="225"></point>
+        <point x="285" y="75"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="135"></point>
+        <point x="15" y="75"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="75"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="75"></point>
+        <point x="15" y="225"></point>
+        <point x="150" y="285"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <line endX="150" startY="285" marked="false" color="255" endY="135" startX="150"></line>
+      <line endX="15" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+      <line endX="285" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+    </shape>
+    <shape name="bug" rotatable="true" editableColorIndex="0">
+      <circle x="96" y="182" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="110" y="127" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <circle x="110" y="75" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <line endX="80" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+      <line endX="220" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+    </shape>
+    <shape name="butterfly" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="209" y="199"></point>
+        <point x="225" y="225"></point>
+        <point x="225" y="255"></point>
+        <point x="195" y="270"></point>
+        <point x="165" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="89" y="198"></point>
+        <point x="75" y="225"></point>
+        <point x="75" y="255"></point>
+        <point x="105" y="270"></point>
+        <point x="135" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="139" y="148"></point>
+        <point x="100" y="105"></point>
+        <point x="55" y="90"></point>
+        <point x="25" y="90"></point>
+        <point x="10" y="105"></point>
+        <point x="10" y="135"></point>
+        <point x="25" y="180"></point>
+        <point x="40" y="195"></point>
+        <point x="85" y="194"></point>
+        <point x="139" y="163"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="162" y="150"></point>
+        <point x="200" y="105"></point>
+        <point x="245" y="90"></point>
+        <point x="275" y="90"></point>
+        <point x="290" y="105"></point>
+        <point x="290" y="135"></point>
+        <point x="275" y="180"></point>
+        <point x="260" y="195"></point>
+        <point x="215" y="195"></point>
+        <point x="162" y="165"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="135" y="225"></point>
+        <point x="120" y="150"></point>
+        <point x="135" y="120"></point>
+        <point x="150" y="105"></point>
+        <point x="165" y="120"></point>
+        <point x="180" y="150"></point>
+        <point x="165" y="225"></point>
+      </polygon>
+      <circle x="135" y="90" marked="false" color="255" diameter="30" filled="true"></circle>
+      <line endX="195" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+      <line endX="105" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+    </shape>
+    <shape name="car" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="300" y="180"></point>
+        <point x="279" y="164"></point>
+        <point x="261" y="144"></point>
+        <point x="240" y="135"></point>
+        <point x="226" y="132"></point>
+        <point x="213" y="106"></point>
+        <point x="203" y="84"></point>
+        <point x="185" y="63"></point>
+        <point x="159" y="50"></point>
+        <point x="135" y="50"></point>
+        <point x="75" y="60"></point>
+        <point x="0" y="150"></point>
+        <point x="0" y="165"></point>
+        <point x="0" y="225"></point>
+        <point x="300" y="225"></point>
+        <point x="300" y="180"></point>
+      </polygon>
+      <circle x="180" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <circle x="30" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="162" y="80"></point>
+        <point x="132" y="78"></point>
+        <point x="134" y="135"></point>
+        <point x="209" y="135"></point>
+        <point x="194" y="105"></point>
+        <point x="189" y="96"></point>
+        <point x="180" y="89"></point>
+      </polygon>
+      <circle x="47" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+      <circle x="195" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+    </shape>
+    <shape name="circle" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="circle 2" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+    </shape>
+    <shape name="cow" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="200" y="193"></point>
+        <point x="197" y="249"></point>
+        <point x="179" y="249"></point>
+        <point x="177" y="196"></point>
+        <point x="166" y="187"></point>
+        <point x="140" y="189"></point>
+        <point x="93" y="191"></point>
+        <point x="78" y="179"></point>
+        <point x="72" y="211"></point>
+        <point x="49" y="209"></point>
+        <point x="48" y="181"></point>
+        <point x="37" y="149"></point>
+        <point x="25" y="120"></point>
+        <point x="25" y="89"></point>
+        <point x="45" y="72"></point>
+        <point x="103" y="84"></point>
+        <point x="179" y="75"></point>
+        <point x="198" y="76"></point>
+        <point x="252" y="64"></point>
+        <point x="272" y="81"></point>
+        <point x="293" y="103"></point>
+        <point x="285" y="121"></point>
+        <point x="255" y="121"></point>
+        <point x="242" y="118"></point>
+        <point x="224" y="167"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="73" y="210"></point>
+        <point x="86" y="251"></point>
+        <point x="62" y="249"></point>
+        <point x="48" y="208"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="25" y="114"></point>
+        <point x="16" y="195"></point>
+        <point x="9" y="204"></point>
+        <point x="23" y="213"></point>
+        <point x="25" y="200"></point>
+        <point x="39" y="123"></point>
+      </polygon>
+    </shape>
+    <shape name="cylinder" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="dot" rotatable="false" editableColorIndex="0">
+      <circle x="90" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+    </shape>
+    <shape name="face happy" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="90" y="239"></point>
+        <point x="62" y="213"></point>
+        <point x="47" y="191"></point>
+        <point x="67" y="179"></point>
+        <point x="90" y="203"></point>
+        <point x="109" y="218"></point>
+        <point x="150" y="225"></point>
+        <point x="192" y="218"></point>
+        <point x="210" y="203"></point>
+        <point x="227" y="181"></point>
+        <point x="251" y="194"></point>
+        <point x="236" y="217"></point>
+        <point x="212" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="face neutral" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="7" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <rectangle endX="240" startY="195" marked="false" color="255" endY="225" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="face sad" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="168"></point>
+        <point x="90" y="184"></point>
+        <point x="62" y="210"></point>
+        <point x="47" y="232"></point>
+        <point x="67" y="244"></point>
+        <point x="90" y="220"></point>
+        <point x="109" y="205"></point>
+        <point x="150" y="198"></point>
+        <point x="192" y="205"></point>
+        <point x="210" y="220"></point>
+        <point x="227" y="242"></point>
+        <point x="251" y="229"></point>
+        <point x="236" y="206"></point>
+        <point x="212" y="183"></point>
+      </polygon>
+    </shape>
+    <shape name="fish" rotatable="false" editableColorIndex="0">
+      <polygon color="-1" filled="true" marked="false">
+        <point x="44" y="131"></point>
+        <point x="21" y="87"></point>
+        <point x="15" y="86"></point>
+        <point x="0" y="120"></point>
+        <point x="15" y="150"></point>
+        <point x="0" y="180"></point>
+        <point x="13" y="214"></point>
+        <point x="20" y="212"></point>
+        <point x="45" y="166"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="135" y="195"></point>
+        <point x="119" y="235"></point>
+        <point x="95" y="218"></point>
+        <point x="76" y="210"></point>
+        <point x="46" y="204"></point>
+        <point x="60" y="165"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="75" y="45"></point>
+        <point x="83" y="77"></point>
+        <point x="71" y="103"></point>
+        <point x="86" y="114"></point>
+        <point x="166" y="78"></point>
+        <point x="135" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="136"></point>
+        <point x="151" y="77"></point>
+        <point x="226" y="81"></point>
+        <point x="280" y="119"></point>
+        <point x="292" y="146"></point>
+        <point x="292" y="160"></point>
+        <point x="287" y="170"></point>
+        <point x="270" y="195"></point>
+        <point x="195" y="210"></point>
+        <point x="151" y="212"></point>
+        <point x="30" y="166"></point>
+      </polygon>
+      <circle x="215" y="106" marked="false" color="255" diameter="30" filled="true"></circle>
+    </shape>
+    <shape name="flag" rotatable="false" editableColorIndex="0">
+      <rectangle endX="75" startY="15" marked="true" color="-1920102913" endY="300" startX="60" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="90" y="150"></point>
+        <point x="270" y="90"></point>
+        <point x="90" y="30"></point>
+      </polygon>
+      <line endX="90" startY="135" marked="true" color="-1920102913" endY="135" startX="75"></line>
+      <line endX="90" startY="45" marked="true" color="-1920102913" endY="45" startX="75"></line>
+    </shape>
+    <shape name="flower" rotatable="false" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="135" y="120"></point>
+        <point x="165" y="165"></point>
+        <point x="180" y="210"></point>
+        <point x="180" y="240"></point>
+        <point x="150" y="300"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="240"></point>
+        <point x="195" y="195"></point>
+        <point x="165" y="135"></point>
+      </polygon>
+      <circle x="85" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="147" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="192" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="85" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="70" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="25" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="96" y="51" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="113" y="68" marked="false" color="255" diameter="74" filled="true"></circle>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="189" y="233"></point>
+        <point x="219" y="188"></point>
+        <point x="249" y="173"></point>
+        <point x="279" y="188"></point>
+        <point x="234" y="218"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="180" y="255"></point>
+        <point x="150" y="210"></point>
+        <point x="105" y="210"></point>
+        <point x="75" y="240"></point>
+        <point x="135" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="house" rotatable="false" editableColorIndex="0">
+      <rectangle endX="255" startY="120" marked="true" color="-1920102913" endY="285" startX="45" filled="true"></rectangle>
+      <rectangle endX="180" startY="210" marked="false" color="255" endY="285" startX="120" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="120"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+      <line endX="270" startY="120" marked="false" color="255" endY="120" startX="30"></line>
+    </shape>
+    <shape name="leaf" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="210"></point>
+        <point x="135" y="195"></point>
+        <point x="120" y="210"></point>
+        <point x="60" y="210"></point>
+        <point x="30" y="195"></point>
+        <point x="60" y="180"></point>
+        <point x="60" y="165"></point>
+        <point x="15" y="135"></point>
+        <point x="30" y="120"></point>
+        <point x="15" y="105"></point>
+        <point x="40" y="104"></point>
+        <point x="45" y="90"></point>
+        <point x="60" y="90"></point>
+        <point x="90" y="105"></point>
+        <point x="105" y="120"></point>
+        <point x="120" y="120"></point>
+        <point x="105" y="60"></point>
+        <point x="120" y="60"></point>
+        <point x="135" y="30"></point>
+        <point x="150" y="15"></point>
+        <point x="165" y="30"></point>
+        <point x="180" y="60"></point>
+        <point x="195" y="60"></point>
+        <point x="180" y="120"></point>
+        <point x="195" y="120"></point>
+        <point x="210" y="105"></point>
+        <point x="240" y="90"></point>
+        <point x="255" y="90"></point>
+        <point x="263" y="104"></point>
+        <point x="285" y="105"></point>
+        <point x="270" y="120"></point>
+        <point x="285" y="135"></point>
+        <point x="240" y="165"></point>
+        <point x="240" y="180"></point>
+        <point x="270" y="195"></point>
+        <point x="240" y="210"></point>
+        <point x="180" y="210"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="195"></point>
+        <point x="135" y="240"></point>
+        <point x="120" y="255"></point>
+        <point x="105" y="255"></point>
+        <point x="105" y="285"></point>
+        <point x="135" y="285"></point>
+        <point x="165" y="240"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+    </shape>
+    <shape name="line" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="300" startX="150"></line>
+    </shape>
+    <shape name="line half" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="150" startX="150"></line>
+    </shape>
+    <shape name="pentagon" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="15"></point>
+        <point x="15" y="120"></point>
+        <point x="60" y="285"></point>
+        <point x="240" y="285"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+    </shape>
+    <shape name="person" rotatable="false" editableColorIndex="0">
+      <circle x="110" y="5" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="120" y="195"></point>
+        <point x="90" y="285"></point>
+        <point x="105" y="300"></point>
+        <point x="135" y="300"></point>
+        <point x="150" y="225"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="300"></point>
+        <point x="210" y="285"></point>
+        <point x="180" y="195"></point>
+        <point x="195" y="90"></point>
+      </polygon>
+      <rectangle endX="172" startY="79" marked="true" color="-1920102913" endY="94" startX="127" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="195" y="90"></point>
+        <point x="240" y="150"></point>
+        <point x="225" y="180"></point>
+        <point x="165" y="105"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="60" y="150"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="105"></point>
+      </polygon>
+    </shape>
+    <shape name="plant" rotatable="false" editableColorIndex="0">
+      <rectangle endX="165" startY="90" marked="true" color="-1920102913" endY="300" startX="135" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="255"></point>
+        <point x="90" y="210"></point>
+        <point x="45" y="195"></point>
+        <point x="75" y="255"></point>
+        <point x="135" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="255"></point>
+        <point x="210" y="210"></point>
+        <point x="255" y="195"></point>
+        <point x="225" y="255"></point>
+        <point x="165" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="180"></point>
+        <point x="90" y="135"></point>
+        <point x="45" y="120"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="180"></point>
+        <point x="165" y="210"></point>
+        <point x="225" y="180"></point>
+        <point x="255" y="120"></point>
+        <point x="210" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="105"></point>
+        <point x="90" y="60"></point>
+        <point x="45" y="45"></point>
+        <point x="75" y="105"></point>
+        <point x="135" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="105"></point>
+        <point x="165" y="135"></point>
+        <point x="225" y="105"></point>
+        <point x="255" y="45"></point>
+        <point x="210" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="90"></point>
+        <point x="120" y="45"></point>
+        <point x="150" y="15"></point>
+        <point x="180" y="45"></point>
+        <point x="165" y="90"></point>
+      </polygon>
+    </shape>
+    <shape name="server" rotatable="false" editableColorIndex="0">
+      <rectangle endX="225" startY="75" marked="true" color="-1920102913" endY="90" startX="75" filled="true"></rectangle>
+      <rectangle endX="90" startY="90" marked="true" color="-1920102913" endY="210" startX="75" filled="true"></rectangle>
+      <rectangle endX="225" startY="90" marked="true" color="-1920102913" endY="210" startX="210" filled="true"></rectangle>
+      <rectangle endX="225" startY="210" marked="true" color="-1920102913" endY="225" startX="75" filled="true"></rectangle>
+    </shape>
+    <shape name="sheep" rotatable="false" editableColorIndex="0">
+      <rectangle endX="180" startY="225" marked="true" color="-1920102913" endY="285" startX="151" filled="true"></rectangle>
+      <rectangle endX="75" startY="225" marked="true" color="-1920102913" endY="285" startX="47" filled="true"></rectangle>
+      <rectangle endX="210" startY="75" marked="true" color="-1920102913" endY="225" startX="15" filled="true"></rectangle>
+      <circle x="135" y="75" marked="true" color="-1920102913" diameter="150" filled="true"></circle>
+      <circle x="165" y="76" marked="false" color="255" diameter="116" filled="true"></circle>
+    </shape>
+    <shape name="square" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+    </shape>
+    <shape name="square 2" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+      <rectangle endX="240" startY="60" marked="false" color="255" endY="240" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="star" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="151" y="1"></point>
+        <point x="185" y="108"></point>
+        <point x="298" y="108"></point>
+        <point x="207" y="175"></point>
+        <point x="242" y="282"></point>
+        <point x="151" y="216"></point>
+        <point x="59" y="282"></point>
+        <point x="94" y="175"></point>
+        <point x="3" y="108"></point>
+        <point x="116" y="108"></point>
+      </polygon>
+    </shape>
+    <shape name="target" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <circle x="60" y="60" marked="true" color="-1920102913" diameter="180" filled="true"></circle>
+      <circle x="90" y="90" marked="false" color="255" diameter="120" filled="true"></circle>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+    </shape>
+    <shape name="tree" rotatable="false" editableColorIndex="0">
+      <circle x="118" y="3" marked="true" color="-1920102913" diameter="94" filled="true"></circle>
+      <rectangle endX="180" startY="195" marked="false" color="-1653716737" endY="300" startX="120" filled="true"></rectangle>
+      <circle x="65" y="21" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="116" y="41" marked="true" color="-1920102913" diameter="127" filled="true"></circle>
+      <circle x="45" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+      <circle x="104" y="74" marked="true" color="-1920102913" diameter="152" filled="true"></circle>
+    </shape>
+    <shape name="triangle" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+    </shape>
+    <shape name="triangle 2" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="151" y="99"></point>
+        <point x="225" y="223"></point>
+        <point x="75" y="224"></point>
+      </polygon>
+    </shape>
+    <shape name="truck" rotatable="false" editableColorIndex="0">
+      <rectangle endX="195" startY="45" marked="true" color="-1920102913" endY="187" startX="4" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="296" y="193"></point>
+        <point x="296" y="150"></point>
+        <point x="259" y="134"></point>
+        <point x="244" y="104"></point>
+        <point x="208" y="104"></point>
+        <point x="207" y="194"></point>
+      </polygon>
+      <rectangle endX="195" startY="60" marked="false" color="-1" endY="105" startX="195" filled="true"></rectangle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="238" y="112"></point>
+        <point x="252" y="141"></point>
+        <point x="219" y="141"></point>
+        <point x="218" y="112"></point>
+      </polygon>
+      <circle x="234" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <rectangle endX="214" startY="185" marked="true" color="-1920102913" endY="194" startX="181" filled="true"></rectangle>
+      <circle x="144" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="144" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="234" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+    </shape>
+    <shape name="turtle" rotatable="true" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="215" y="204"></point>
+        <point x="240" y="233"></point>
+        <point x="246" y="254"></point>
+        <point x="228" y="266"></point>
+        <point x="215" y="252"></point>
+        <point x="193" y="210"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="195" y="90"></point>
+        <point x="225" y="75"></point>
+        <point x="245" y="75"></point>
+        <point x="260" y="89"></point>
+        <point x="269" y="108"></point>
+        <point x="261" y="124"></point>
+        <point x="240" y="105"></point>
+        <point x="225" y="105"></point>
+        <point x="210" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="105" y="90"></point>
+        <point x="75" y="75"></point>
+        <point x="55" y="75"></point>
+        <point x="40" y="89"></point>
+        <point x="31" y="108"></point>
+        <point x="39" y="124"></point>
+        <point x="60" y="105"></point>
+        <point x="75" y="105"></point>
+        <point x="90" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="132" y="85"></point>
+        <point x="134" y="64"></point>
+        <point x="107" y="51"></point>
+        <point x="108" y="17"></point>
+        <point x="150" y="2"></point>
+        <point x="192" y="18"></point>
+        <point x="192" y="52"></point>
+        <point x="169" y="65"></point>
+        <point x="172" y="87"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="85" y="204"></point>
+        <point x="60" y="233"></point>
+        <point x="54" y="254"></point>
+        <point x="72" y="266"></point>
+        <point x="85" y="252"></point>
+        <point x="107" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="119" y="75"></point>
+        <point x="179" y="75"></point>
+        <point x="209" y="101"></point>
+        <point x="224" y="135"></point>
+        <point x="220" y="225"></point>
+        <point x="175" y="261"></point>
+        <point x="128" y="261"></point>
+        <point x="81" y="224"></point>
+        <point x="74" y="135"></point>
+        <point x="88" y="99"></point>
+      </polygon>
+    </shape>
+    <shape name="wheel" rotatable="false" editableColorIndex="0">
+      <circle x="3" y="3" marked="true" color="-1920102913" diameter="294" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <line endX="150" startY="285" marked="true" color="-1920102913" endY="15" startX="150"></line>
+      <line endX="285" startY="150" marked="true" color="-1920102913" endY="150" startX="15"></line>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+      <line endX="79" startY="40" marked="true" color="-1920102913" endY="269" startX="216"></line>
+      <line endX="269" startY="84" marked="true" color="-1920102913" endY="221" startX="40"></line>
+      <line endX="269" startY="216" marked="true" color="-1920102913" endY="79" startX="40"></line>
+      <line endX="221" startY="40" marked="true" color="-1920102913" endY="269" startX="84"></line>
+    </shape>
+    <shape name="x" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="270" y="75"></point>
+        <point x="225" y="30"></point>
+        <point x="30" y="225"></point>
+        <point x="75" y="270"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="75"></point>
+        <point x="75" y="30"></point>
+        <point x="270" y="225"></point>
+        <point x="225" y="270"></point>
+      </polygon>
+    </shape>
+  </turtleShapes>
+  <linkShapes>
+    <shape name="default" curviness="0.0">
+      <lines>
+        <line x="-0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+        <line x="0.0" visible="true">
+          <dash value="1.0"></dash>
+          <dash value="0.0"></dash>
+        </line>
+        <line x="0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+      </lines>
+      <indicator>
+        <shape name="link direction" rotatable="true" editableColorIndex="0">
+          <line endX="90" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+          <line endX="210" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+        </shape>
+      </indicator>
+    </shape>
+  </linkShapes>
+  <previewCommands>setup repeat 75 [ go ]</previewCommands>
+</model>
